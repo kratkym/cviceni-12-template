@@ -234,11 +234,12 @@ class KernelSVM:
         Tensor
             Skalarni (0-rozmerny) tenzor s hodnotou ``L(lambda)``.
         """
-        # assert  Ověřte, že lam a y mají tvar (n,) a k_eff tvar (n, n)
-        raise NotImplementedError(
-            "Úkol: doplnte dual_objective -- prepiste dualni ucelovou funkci L(lambda) "
-            "do maticoveho tvaru (postup v docstringu) a vratte ji jako 0-rozmerny tenzor."
-        )
+        assert lam.ndim == 1 and y.ndim == 1 and lam.shape == y.shape, \
+            "lam a y musi mit tvar (n,)"
+        n = lam.shape[0]
+        assert k_eff.shape == (n, n), "k_eff musi mit tvar (n, n)"
+        q = torch.outer(y, y) * k_eff
+        return lam.sum() - 0.5 * (lam @ q @ lam)
 
     def _ascent_step(self, lam: Tensor, k_eff: Tensor, y: Tensor) -> Tensor:
         """Jeden krok projektovaneho gradientniho VYSTUPU (UKOL, jadro cviceni).
@@ -272,12 +273,14 @@ class KernelSVM:
         Tensor
             Nove ``lambda`` v boxu ``[0, c]``, tvar ``(n,)``, ``requires_grad = False``.
         """
-        # assert  Ověřte, že gradient lam.grad má stejný tvar jako lam
-        raise NotImplementedError(
-            "Úkol: doplnte _ascent_step -- jeden krok projektovaneho gradientniho vystupu: "
-            "gradient dualu autogradem, krok PO smeru gradientu a projekce do boxu [0, c] "
-            "(ocislovane kroky v docstringu)."
-        )
+        lam = lam.detach().clone().requires_grad_(True)
+        dual = self.dual_objective(lam, k_eff, y)
+        dual.backward()
+        assert lam.grad is not None and lam.grad.shape == lam.shape, \
+            "gradient musi mit stejny tvar jako lambda"
+        with torch.no_grad():
+            new_lam = (lam + self.step_ * lam.grad).clamp(0.0, self.c)
+        return new_lam.detach()
 
     # ------------------------------------------------------------------ #
     #  Treninkova smycka (predvyplneno)                                  #
@@ -413,11 +416,9 @@ class KernelSVM:
         Tensor
             Vzestupne indexy support vektoru, typ ``int64``, tvar ``(n_sv,)``.
         """
-        # assert  Ověřte, že model je natrénovaný (self.lambdas_ není None)
-        raise NotImplementedError(
-            "Úkol: doplnte support_vector_indices -- vratte indexy trenovacich bodu, "
-            "jejichz lambda prekracuje prah sv_threshold."
-        )
+        assert self.lambdas_ is not None, "model neni natrenovany (chybi lambdas_)"
+        return torch.nonzero(self.lambdas_ > self.sv_threshold, as_tuple=False) \
+            .flatten().to(torch.int64)
 
     # ------------------------------------------------------------------ #
     #  Vybavovani                                                        #
@@ -451,11 +452,11 @@ class KernelSVM:
         Tensor
             Hodnoty ``h(x)``, tvar ``(m,)``.
         """
-        # assert  Ověřte, že model je natrénovaný (self.sv_x_ není None)
-        raise NotImplementedError(
-            "Úkol: doplnte decision_function -- spoctete h(x) pro vsechny body x ze "
-            "support vektoru a efektivniho jadra K + 1 (postup v docstringu)."
-        )
+        assert self.sv_x_ is not None, "model neni natrenovany (chybi support vektory)"
+        x = torch.as_tensor(x, dtype=torch.float64)
+        k_eff = self._effective_gram(self.sv_x_, x)          # (n_sv, m)
+        weights = self.sv_lambdas_ * self.sv_y_               # (n_sv,)
+        return weights @ k_eff
 
     def predict(self, x: Tensor) -> Tensor:
         """Predikce tridy ``-1`` / ``+1`` podle znamenka ``h(x)`` (PREDVYPLNENO).
@@ -518,12 +519,24 @@ class KernelSVM:
         path : str
             Cesta k souboru, napr. ``models/svm_breast_cancer.pt``.
         """
-        # assert  Ověřte, že model je natrénovaný (self.sv_x_ není None)
-        # assert  Ověřte, že path končí příponou .pt
-        raise NotImplementedError(
-            "Úkol: doplnte save -- ulozte do path obycejny slovnik se vsim, co nactena "
-            "instance potrebuje k predikci (seznam klicu v docstringu)."
-        )
+        assert self.sv_x_ is not None, "model neni natrenovany (chybi support vektory)"
+        assert str(path).endswith(".pt"), "soubor modelu musi mit priponu .pt"
+        state = {
+            "kernel_name": self.kernel.name,
+            "kernel_params": dict(vars(self.kernel)),
+            "c": self.c,
+            "lr": self.lr,
+            "n_iters": self.n_iters,
+            "sv_threshold": self.sv_threshold,
+            "sv_x": self.sv_x_.detach().clone(),
+            "sv_y": self.sv_y_.detach().clone(),
+            "sv_lambdas": self.sv_lambdas_.detach().clone(),
+            "bias": self.bias_,
+        }
+        directory = os.path.dirname(str(path))
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        torch.save(state, path)
 
     @classmethod
     def load(cls, path: str) -> "KernelSVM":
@@ -550,11 +563,21 @@ class KernelSVM:
         KernelSVM
             Model s predikcemi shodnymi s ulozenym.
         """
-        # assert  Ověřte, že soubor path existuje
-        raise NotImplementedError(
-            "Úkol: doplnte load -- bezpecne nactete slovnik ze souboru, sestavte z nej "
-            "jadro a novou instanci modelu se support vektory."
+        assert os.path.isfile(path), f"soubor modelu neexistuje: {path}"
+        state = torch.load(path, weights_only=True)
+        kernel = make_kernel(state["kernel_name"], **state["kernel_params"])
+        model = cls(
+            kernel,
+            c=state["c"],
+            lr=state["lr"],
+            n_iters=state["n_iters"],
+            sv_threshold=state["sv_threshold"],
         )
+        model.sv_x_ = state["sv_x"].to(torch.float64)
+        model.sv_y_ = state["sv_y"].to(torch.float64)
+        model.sv_lambdas_ = state["sv_lambdas"].to(torch.float64)
+        model.bias_ = None if state["bias"] is None else float(state["bias"])
+        return model
 
 
 def sweep_c(
@@ -598,8 +621,19 @@ def sweep_c(
     list[dict]
         Jeden radek (slovnik) na kazde ``c``, ve stejnem poradi jako ``c_values``.
     """
-    # assert  Ověřte, že c_values není prázdné
-    raise NotImplementedError(
-        "Úkol: doplnte sweep_c -- pro kazde c natrenujte model a zaznamenejte sirku "
-        "pasma, pocet support vektoru a presnost na treninku i testu."
-    )
+    assert len(c_values) > 0, "c_values nesmi byt prazdne"
+    rows: list[dict] = []
+    for c in c_values:
+        model = make_model(c).fit(x_train, y_train)
+        a = model.sv_lambdas_ * model.sv_y_
+        k = model.kernel.gram(model.sv_x_, model.sv_x_)       # BEZ +1
+        w_norm_sq = float(a @ k @ a)
+        margin = 2.0 / math.sqrt(w_norm_sq) if w_norm_sq > 0 else float("inf")
+        rows.append({
+            "c": float(c),
+            "margin": float(margin),
+            "n_sv": int(len(model.support_)),
+            "acc_train": float(model.score(x_train, y_train)),
+            "acc_test": float(model.score(x_test, y_test)),
+        })
+    return rows

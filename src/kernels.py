@@ -22,6 +22,7 @@ Vsechny tenzory jsou typu ``torch.float64``, radek = jeden bod.
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 
 import torch
@@ -147,12 +148,9 @@ class PolynomialKernel(Kernel):
         Tensor
             ``K[i, j] = (x[i] . z[j]) ** r``, tvar ``(n, m)``.
         """
-        # assert  Ověřte, že x i z jsou matice (ndim == 2)
-        # assert  Ověřte, že x a z mají stejný počet příznaků (sloupců)
-        raise NotImplementedError(
-            "Úkol: doplnte PolynomialKernel.gram -- matice polynomialnich podobnosti "
-            "(a^T b)^r vsech dvojic bodu x a z."
-        )
+        assert x.ndim == 2 and z.ndim == 2, "x i z musi byt matice (n, d)"
+        assert x.shape[1] == z.shape[1], "x a z musi mit stejny pocet priznaku"
+        return (x @ z.T) ** self.r
 
     def feature_map(self, x: Tensor) -> Tensor:
         """Explicitni zobrazeni ``phi`` pro ``r = 2`` a 2D data (UKOL).
@@ -181,11 +179,9 @@ class PolynomialKernel(Kernel):
         """
         if self.r != 2:
             raise ValueError(f"feature_map je definovana jen pro r = 2, zadano r = {self.r}")
-        # assert  Ověřte, že x má tvar (n, 2)
-        raise NotImplementedError(
-            "Úkol: doplnte PolynomialKernel.feature_map -- explicitni zobrazeni phi "
-            "2D bodu do 3D prostoru priznaku polynomu stupne 2."
-        )
+        assert x.ndim == 2 and x.shape[1] == 2, "x musi mit tvar (n, 2)"
+        x1, x2 = x[:, 0], x[:, 1]
+        return torch.stack((x1 ** 2, math.sqrt(2.0) * x1 * x2, x2 ** 2), dim=1)
 
 
 class RBFKernel(Kernel):
@@ -254,12 +250,13 @@ class RBFKernel(Kernel):
         Tensor
             Matice podobnosti s hodnotami v ``(0, 1]``, tvar ``(n, m)``.
         """
-        # assert  Ověřte, že x i z jsou matice (ndim == 2)
-        # assert  Ověřte, že x a z mají stejný počet příznaků (sloupců)
-        raise NotImplementedError(
-            "Úkol: doplnte RBFKernel.gram -- matice RBF podobnosti vsech dvojic bodu "
-            "bez smycek (postup v docstringu)."
-        )
+        assert x.ndim == 2 and z.ndim == 2, "x i z musi byt matice (n, d)"
+        assert x.shape[1] == z.shape[1], "x a z musi mit stejny pocet priznaku"
+        x_sq = (x ** 2).sum(dim=1)
+        z_sq = (z ** 2).sum(dim=1)
+        dist_sq = x_sq[:, None] + z_sq[None, :] - 2.0 * (x @ z.T)
+        dist_sq = dist_sq.clamp_min(0.0)
+        return torch.exp(-self.gamma * dist_sq)
 
 
 def make_kernel(name: str, **params: object) -> Kernel:
@@ -297,10 +294,22 @@ def make_kernel(name: str, **params: object) -> Kernel:
     ``ValueError``:
         Pokud ``name`` neni v registru (hlaska vyjmenuje povolena jmena).
     """
-    raise NotImplementedError(
-        "Úkol: doplnte make_kernel -- tovarni funkce, ktera podle jmena z config.yaml "
-        "vytvori odpovidajici jadro (registr a parametry v docstringu)."
-    )
+    registry: dict[str, type[Kernel]] = {
+        "linear": LinearKernel,
+        "poly": PolynomialKernel,
+        "rbf": RBFKernel,
+    }
+    if name not in registry:
+        raise ValueError(
+            f"nezname jadro {name!r}, povolena jmena: {', '.join(sorted(registry))}"
+        )
+    if name == "poly":
+        return PolynomialKernel(params["r"]) if "r" in params else PolynomialKernel()
+    if name == "rbf":
+        if "gamma" not in params:
+            raise ValueError("jadro 'rbf' vyzaduje parametr gamma")
+        return RBFKernel(params["gamma"])
+    return LinearKernel()
 
 
 def verify_kernel_trick(kernel: PolynomialKernel, x: Tensor, z: Tensor) -> float:
@@ -331,8 +340,8 @@ def verify_kernel_trick(kernel: PolynomialKernel, x: Tensor, z: Tensor) -> float
     float
         Nejvetsi absolutni rozdil obou matic tvaru ``(n, m)``.
     """
-    # assert  Ověřte, že kernel.r == 2
-    raise NotImplementedError(
-        "Úkol: doplnte verify_kernel_trick -- porovnejte matici jadra s matici "
-        "skalarnich soucinu v prostoru priznaku phi."
-    )
+    assert isinstance(kernel, PolynomialKernel) and kernel.r == 2, \
+        "kernelovy trik overujeme jen pro polynom stupne r = 2"
+    k_trick = kernel.gram(x, z)
+    k_phi = kernel.feature_map(x) @ kernel.feature_map(z).T
+    return float((k_trick - k_phi).abs().max())
